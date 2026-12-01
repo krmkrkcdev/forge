@@ -49,10 +49,15 @@ platform :android do
       next
     end
 
+    # Play'de hiç yayınlanmamış ("taslak") bir uygulama yalnızca draft sürüm
+    # kabul eder; "completed" ilk yüklemede "Only releases with status draft
+    # may be created on draft app" ile düşer. İlk yüklemede
+    # PLAY_RELEASE_STATUS=draft verin, sürümü konsolda incelemeye gönderin;
+    # sonraki yüklemeler varsayılanla (completed) doğrudan testçilere gider.
     upload_to_play_store(
       track: TEST_TRACK,
       aab: AAB_PATH,
-      release_status: "completed",
+      release_status: ENV.fetch("PLAY_RELEASE_STATUS", "completed"),
       skip_upload_apk: true,
       skip_upload_metadata: true,
       skip_upload_images: true,
