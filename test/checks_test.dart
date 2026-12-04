@@ -1,7 +1,9 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:forge/src/checks.dart';
 import 'package:forge/src/finding.dart';
+import 'package:forge/src/font_glyphs.dart';
 import 'package:forge/src/project.dart';
 import 'package:forge/src/templates/bundle.dart';
 import 'package:path/path.dart' as p;
@@ -37,6 +39,44 @@ Finding? findingWithId(FlutterProject project, String id) {
     if (finding.id == id) return finding;
   }
   return null;
+}
+
+/// Yalnızca `cmap` tablosu olan, [codes] karakterlerini içeren en küçük
+/// TrueType dosyası (format 4). İkili test dosyası taşımamak için.
+Uint8List fakeFont(Iterable<int> codes) {
+  final segs = [...{...codes}.toList()..sort(), 0xFFFF];
+  final n = segs.length;
+  final subLen = 16 + 8 * n;
+  final sub = ByteData(subLen);
+  sub.setUint16(0, 4);
+  sub.setUint16(2, subLen);
+  sub.setUint16(6, n * 2);
+  for (var i = 0; i < n; i++) {
+    final c = segs[i];
+    sub.setUint16(14 + i * 2, c); // endCode
+    sub.setUint16(16 + n * 2 + i * 2, c); // startCode
+    final glyph = c == 0xFFFF ? 0 : i + 1;
+    sub.setUint16(16 + n * 4 + i * 2, (glyph - c) & 0xFFFF); // idDelta
+    // idRangeOffset 0
+  }
+  final cmap = ByteData(12);
+  cmap.setUint16(2, 1); // tablo sayısı
+  cmap.setUint16(4, 3); // Windows
+  cmap.setUint16(6, 1); // Unicode BMP
+  cmap.setUint32(8, 12);
+  final head = ByteData(28);
+  head.setUint32(0, 0x00010000);
+  head.setUint16(4, 1);
+  for (var k = 0; k < 4; k++) {
+    head.setUint8(12 + k, 'cmap'.codeUnitAt(k));
+  }
+  head.setUint32(20, 28);
+  head.setUint32(24, 12 + subLen);
+  return Uint8List.fromList([
+    ...head.buffer.asUint8List(),
+    ...cmap.buffer.asUint8List(),
+    ...sub.buffer.asUint8List(),
+  ]);
 }
 
 void main() {
@@ -611,5 +651,78 @@ void main() {
         isNull);
     expect(findingWithId(fixture.project, 'android-fastlane-cwd-relative-path'),
         isNull);
+  });
+
+  group('font-missing-turkish-glyphs', () {
+    const ascii = 'ABCDEFGHIJKLMNOPRSTUVYZabcdefghijklmnoprstuvyz';
+    void declareFont(List<int> bytes) {
+      fixture.write(
+        'pubspec.yaml',
+        'name: denek\nversion: 1.0.0+1\nflutter:\n  fonts:\n'
+            '    - family: Baslik\n      fonts:\n        - asset: assets/fonts/Baslik.ttf\n',
+      );
+      final file = File(p.join(fixture.root.path, 'assets/fonts/Baslik.ttf'));
+      file.parent.createSync(recursive: true);
+      file.writeAsBytesSync(bytes);
+    }
+
+    test('cmap okuyucu eksik harfleri bulur', () {
+      final font = fakeFont('$asciiÇÖÜçöü'.runes);
+      expect(missingCodepoints(font, 'ĞİŞğış'.runes)!.map(String.fromCharCode).toSet(), {'Ğ', 'İ', 'Ş', 'ğ', 'ı', 'ş'});
+      expect(missingCodepoints(font, 'Çç'.runes), isEmpty);
+      expect(missingCodepoints(Uint8List.fromList([1, 2, 3]), 'a'.runes), isNull);
+    });
+
+    test('Türkçe arayüzde eksik harfli yazı tipini bildirir (Fredoka olayı)', () {
+      declareFont(fakeFont('$asciiÇÖÜçöüı'.runes));
+      fixture.write('lib/main.dart', "const l = Locale('tr', 'TR');");
+      final f = findingWithId(fixture.project, 'font-missing-turkish-glyphs');
+      expect(f, isNotNull);
+      expect(f!.title, contains('Ğ İ Ş ğ ş'));
+      expect(f.severity, Severity.warning);
+    });
+
+    test('Türkçe harflerin hepsi varsa sessiz kalır', () {
+      declareFont(fakeFont('$asciiÇĞİÖŞÜçğıöşü'.runes));
+      fixture.write('lib/main.dart', "const l = Locale('tr', 'TR');");
+      expect(findingWithId(fixture.project, 'font-missing-turkish-glyphs'), isNull);
+    });
+
+    test('Türkçe olmayan arayüzde karışmaz', () {
+      declareFont(fakeFont(ascii.runes));
+      fixture.write('lib/main.dart', "const l = Locale('en');");
+      expect(findingWithId(fixture.project, 'font-missing-turkish-glyphs'), isNull);
+    });
+  });
+
+  group('audio-context-invalid-ios', () {
+    test('respectSilence + mixWithOthers birleşimini bildirir (Harf Kulesi olayı)', () {
+      fixture.write('lib/ses.dart', '''
+await AudioPlayer.global.setAudioContext(
+  AudioContextConfig(
+    focus: AudioContextConfigFocus.mixWithOthers,
+    respectSilence: true,
+  ).build(),
+);
+''');
+      final f = findingWithId(fixture.project, 'audio-context-invalid-ios');
+      expect(f, isNotNull);
+      expect(f!.fix, contains('AVAudioSessionCategory.ambient'));
+    });
+
+    test('platform başına kurulmuş bağlamda sessiz kalır', () {
+      fixture.write('lib/ses.dart', '''
+await AudioPlayer.global.setAudioContext(AudioContext(
+  iOS: AudioContextIOS(category: AVAudioSessionCategory.ambient),
+  android: const AudioContextAndroid(audioFocus: AndroidAudioFocus.none),
+));
+''');
+      expect(findingWithId(fixture.project, 'audio-context-invalid-ios'), isNull);
+    });
+
+    test('yalnızca respectSilence tek başına uyarı değildir', () {
+      fixture.write('lib/ses.dart', 'AudioContextConfig(respectSilence: true).build();');
+      expect(findingWithId(fixture.project, 'audio-context-invalid-ios'), isNull);
+    });
   });
 }

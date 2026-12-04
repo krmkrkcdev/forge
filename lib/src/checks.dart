@@ -1,6 +1,9 @@
 import 'dart:io' as io;
 
+import 'package:yaml/yaml.dart';
+
 import 'finding.dart';
+import 'font_glyphs.dart';
 import 'project.dart';
 
 /// Mağaza hazırlık denetimleri.
@@ -38,6 +41,8 @@ const List<Check> allChecks = [
   _iosAttPackageUnused,
   _privacyManifestIgnoresAds,
   _privacyManifestTrackingDomains,
+  _bundledFontMissingTurkish,
+  _audioContextInvalidOnIos,
 ];
 
 List<Finding> runChecks(FlutterProject project) {
@@ -893,4 +898,125 @@ Finding? _appDescription(FlutterProject p) {
     fix: 'description alanını uygulamanızı anlatan bir cümleyle değiştirin.',
     autoFixable: false,
   );
+}
+
+// -------------------------------------------------------- yazı tipi ve ses
+
+/// Türkçe arayüzün ihtiyaç duyduğu, ASCII dışındaki harfler.
+const _turkishLetters = 'ÇĞİÖŞÜçğıöşü';
+
+/// pubspec.yaml'daki `flutter: fonts:` altında beyan edilen dosyalar,
+/// aile adıyla birlikte.
+List<({String family, String asset})> _declaredFonts(FlutterProject p) {
+  final raw = p.pubspec;
+  if (raw == null) return const [];
+  try {
+    final doc = loadYaml(raw);
+    final fonts = (doc is YamlMap ? doc['flutter'] : null) is YamlMap ? doc['flutter']['fonts'] : null;
+    if (fonts is! YamlList) return const [];
+    return [
+      for (final fam in fonts)
+        if (fam is YamlMap && fam['fonts'] is YamlList)
+          for (final f in fam['fonts'] as YamlList)
+            if (f is YamlMap && f['asset'] is String) (family: '${fam['family']}', asset: f['asset'] as String),
+    ];
+  } on YamlException {
+    return const [];
+  }
+}
+
+/// Uygulamaya gömülen yazı tipinde Türkçe harfler eksik.
+///
+/// Harf Kulesi (2026-12-05): yuvarlak başlık yazı tipi olarak Fredoka
+/// seçildi; Ğ, İ, Ş, ğ ve ş harfleri yoktu. Flutter eksik glifi sessizce
+/// sistem yazı tipinden çizer — kelimenin ortasında bir harf başka yazı
+/// tipiyle, başka kalınlıkta görünür. Hata vermez, ekran görüntüsünde
+/// gözden kaçar; kelime oyununda doğrudan oynanışı bozar.
+///
+/// Yalnızca Türkçe arayüzlü uygulamada çalışır (`Locale('tr'`).
+Finding? _bundledFontMissingTurkish(FlutterProject p) {
+  if (!p.libContains("Locale('tr'") && !p.libContains('Locale("tr"')) return null;
+  final problems = <String>[];
+  for (final font in _declaredFonts(p)) {
+    final file = io.File(p.path(font.asset));
+    if (!file.existsSync()) continue; // eksik dosyayı Flutter derlemesi zaten söyler
+    final missing = missingCodepoints(file.readAsBytesSync(), _turkishLetters.runes);
+    if (missing == null || missing.isEmpty) continue;
+    final letters = missing.map(String.fromCharCode).join(' ');
+    problems.add('${font.family} (${font.asset}): $letters');
+  }
+  if (problems.isEmpty) return null;
+  return Finding(
+    id: 'font-missing-turkish-glyphs',
+    severity: Severity.warning,
+    platform: Platform.both,
+    title: 'Gömülü yazı tipinde Türkçe harfler eksik — ${problems.join('; ')}',
+    why: 'Flutter eksik harfi sessizce sistem yazı tipiyle çizer: kelimenin '
+        'ortasındaki Ğ, İ ya da Ş başka yazı tipinde ve kalınlıkta görünür. '
+        'Hata vermez, kolayca gözden kaçar ve uygulama özensiz görünür.',
+    fix: 'Türkçe harfleri içeren bir yazı tipi seçin (ör. Baloo 2, Nunito, '
+        'Inter) ve gömmeden önce denetleyin. fonttools ile alt küme '
+        'alırken Latin Genişletilmiş-A aralığını (U+0100–017F) dahil edin.',
+  );
+}
+
+/// `AudioContextConfig(...)` çağrılarının argüman metinleri (lib/ içinde).
+Iterable<String> _audioContextConfigCalls(FlutterProject p) sync* {
+  final dir = io.Directory(p.path('lib'));
+  if (!dir.existsSync()) return;
+  for (final entity in dir.listSync(recursive: true)) {
+    if (entity is! io.File || !entity.path.endsWith('.dart')) continue;
+    final src = entity.readAsStringSync();
+    var from = 0;
+    while (true) {
+      final i = src.indexOf('AudioContextConfig(', from);
+      if (i < 0) break;
+      var depth = 0;
+      var j = i + 'AudioContextConfig'.length;
+      for (; j < src.length; j++) {
+        if (src[j] == '(') depth++;
+        if (src[j] == ')' && --depth == 0) break;
+      }
+      yield src.substring(i, j.clamp(i, src.length));
+      from = j;
+    }
+  }
+}
+
+/// audioplayers'ın genel ses ayarı, iOS'ta kurulamayan bir birleşimle.
+///
+/// Harf Kulesi (2026-12-05): "sessiz anahtarına uy, kullanıcının müziğini
+/// kesme" niyetiyle `AudioContextConfig(respectSilence: true, focus:
+/// mixWithOthers)` yazıldı. Paket bu birleşimi iOS'ta assert ile reddediyor;
+/// ses servisi hatayı yutup sessiz devam ettiği için oyun HİÇ ses çıkarmadan
+/// çalıştı. Sürüm derlemesinde assert yok ama ayar yine yanlış: iOS'ta
+/// `ambient` kategorisine o kategoriyle geçersiz `mixWithOthers` eklenir,
+/// Android'de `respectSilence` sesleri ZİL SESİ kanalına yönlendirir.
+Finding? _audioContextInvalidOnIos(FlutterProject p) {
+  for (final call in _audioContextConfigCalls(p)) {
+    final silence = RegExp(r'respectSilence\s*:\s*true').hasMatch(call);
+    final conflict = call.contains('mixWithOthers') ||
+        call.contains('duckOthers') ||
+        call.contains('AudioContextConfigRoute.speaker');
+    if (!silence || !conflict) continue;
+    return const Finding(
+      id: 'audio-context-invalid-ios',
+      severity: Severity.warning,
+      platform: Platform.both,
+      title: 'AudioContextConfig: respectSilence, mixWithOthers/duckOthers/speaker ile birlikte',
+      why: 'audioplayers bu birleşimi iOS\'ta assert ile reddeder; ses servisi '
+          'hatayı yutuyorsa uygulama hiç ses çıkarmadan çalışır ve kimse fark '
+          'etmez. Sürüm derlemesinde de ayar yanlıştır: Android\'de '
+          'respectSilence sesleri zil sesi kanalına yönlendirir.',
+      fix: 'Genel AudioContextConfig yerine bağlamı platform başına kurun:\n'
+          '  AudioContext(\n'
+          '    iOS: AudioContextIOS(category: AVAudioSessionCategory.ambient),\n'
+          '    android: AudioContextAndroid(usageType: AndroidUsageType.game,\n'
+          '        contentType: AndroidContentType.sonification,\n'
+          '        audioFocus: AndroidAudioFocus.none),\n'
+          '  )\n'
+          'iOS ambient hem sessiz anahtarına uyar hem de diğer seslerle karışır.',
+    );
+  }
+  return null;
 }

@@ -175,6 +175,8 @@ seçmek gibi **kararlar size aittir**; araç bunları sizin yerinize vermez.
 | Reklam onayı (UMP) hiç istenmiyor | Uyarı | AB'de reklam sunulmaz, politika ihlali |
 | `SKAdNetworkItems` eksikliği | Uyarı | Yükleme ilişkilendirilemez, eCPM düşer |
 | Gizlilik manifesti reklamdan söz etmiyor | Uyarı | Beyan gerçekle uyuşmaz, red sebebi |
+| Gömülü yazı tipinde Türkçe harf eksik (Ğ, İ, Ş…) | Uyarı | Harf sessizce sistem yazı tipine düşer; kelimenin ortası başka yazı tipinde görünür |
+| `AudioContextConfig`: `respectSilence` + `mixWithOthers`/`duckOthers` | Uyarı | iOS'ta assert ile reddedilir, uygulama hiç ses çıkarmaz; Android'de sesler zil kanalına gider |
 
 Yeni bir tuzağa düştüğünüzde `lib/src/checks.dart` içine bir kural ekleyin.
 
