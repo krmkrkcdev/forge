@@ -110,6 +110,8 @@ Bunların hepsi gerçekten başımıza geldi:
 | iPad hedefliyken yatay yönlerin beyan edilmemesi | App Store Connect yüklemeyi 90474 hatasıyla reddeder |
 | İkili (binary) iOS pod'larının arm64-simülatör dilimi olmaması (ML Kit vb.) | Yalnız-arm64 yeni simülatörlerde bağlayıcı "built for 'iOS'" hatası verir; x86_64 destekleyen eski çalışma zamanında (ör. iOS 17.x, Rosetta) ya da gerçek cihazda test edin — cihaz ve mağaza derlemeleri etkilenmez |
 | `flutter build ios --simulator` çıktısının x86_64 olması | Yalnız-arm64 simülatöre kurulum "Failed to find matching arch" ile reddedilir; simülatör için `flutter run -d <udid>` kullanın |
+| Türkçe harfleri (Ğ, İ, Ş, ğ, ş) olmayan bir yazı tipini gömmek | Hata vermez: harf sessizce sistem yazı tipinden çizilir ve kelimenin ortasında başka bir yazı tipi görünür. Fredoka bunlardan biri (Harf Kulesi). Gömmeden önce denetleyin; alt küme alırken U+0100–017F aralığını dahil edin |
+| audioplayers'ta `AudioContextConfig(respectSilence: true, focus: mixWithOthers)` | iOS'ta assert ile reddedilir ve ses servisi hatayı yutuyorsa oyun HİÇ ses çıkarmaz; sürümde de Android sesleri zil kanalına gider. Bağlamı platform başına kurun: iOS `AVAudioSessionCategory.ambient` (sessiz anahtarına uyar, müziği kesmez), Android `usageType: game`, `audioFocus: none` |
 
 `forge doctor` bunların hepsini denetler (simülatör satırları hariç — onlar
 geliştirme ortamı tuzağıdır, yayını etkilemez). Yeni bir tuzağa düşerseniz çözümünü
